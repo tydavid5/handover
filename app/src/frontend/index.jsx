@@ -72,6 +72,16 @@ const App = () => {
           <Heading size="medium">Can wait ({pack.canWait.length})</Heading>
           {pack.canWait.length === 0 ? <Text>Nothing waiting.</Text> : null}
           {pack.canWait.map((item) => <Text key={item.key}>{itemLine(item)}</Text>)}
+          {(pack.unknownStatus || []).length > 0 ? (
+            <Stack space="space.100">
+              <Heading size="medium">Status unknown ({pack.unknownStatusCount ?? pack.unknownStatus.length})</Heading>
+              <Text>These assigned items came back with no status, so they are not counted as open or done. Check them by hand.</Text>
+              {pack.unknownStatus.map((item) => <Text key={item.key}>{itemLine(item)}</Text>)}
+            </Stack>
+          ) : null}
+          {typeof pack.doneCount === "number" ? (
+            <Text>Counts: {pack.openCount ?? pack.urgent.length + pack.canWait.length} open, {pack.doneCount} done, {pack.unknownStatusCount ?? 0} unknown.</Text>
+          ) : null}
           <Heading size="medium">Who to ask ({pack.contacts.length})</Heading>
           {pack.contacts.length === 0 ? <Text>No contacts found yet.</Text> : null}
           {pack.contacts.map((c) => <Text key={c.accountId}>{c.name}</Text>)}
