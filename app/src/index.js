@@ -6,12 +6,10 @@ import api, { route } from "@forge/api";
 import { storage } from "@forge/kvs";
 import Resolver from "@forge/resolver";
 import { twg, twgAll, Q, userAri, workItemAri } from "./twg.js";
+import { isBlockedStatus, isHighPriority, summarizeWorkItems, cappedList, collectPages } from "./workList.js";
 
 const log = (event, data) => console.log(JSON.stringify({ handover: event, ...data }));
 
-const isDoneStatus = (status) => /^(done|closed|resolved)$/i.test(status || "");
-const isBlockedStatus = (status) => /blocked/i.test(status || "");
-const isHighPriority = (priority) => /^(highest|high)$/i.test(priority || "");
 
 // Rovo puts the person chatting in payload.context.accountId.
 const askerOf = (payload) => payload?.context?.accountId || null;
@@ -74,16 +72,32 @@ async function assignedTo(accountId, notes, maxPages = 4) {
   // no Teamwork Graph. Teamwork Graph is the fallback; its curated fields
   // intermittently answer "User is not permitted to query this organization".
   const jql = `assignee = "${accountId}" ORDER BY updated DESC`;
-  try {
-    const res = await api.asApp().requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary,status&maxResults=50`);
-    if (res && res.ok) {
-      const body = await res.json();
-      return (body.issues || []).map((i) => ({ key: i.key, summary: i.fields?.summary, status: i.fields?.status?.name || null, webUrl: null }));
-    }
-    notes.push(`assigned work search returned ${res?.status || "no response"}, trying Teamwork Graph`);
-  } catch (e) {
-    notes.push(`assigned work search could not run (${String(e?.message || e).slice(0, 80)}), trying Teamwork Graph`);
+  // Page through the whole result with nextPageToken instead of stopping
+  // at the first 50. Ten pages of 50 is the safety cap; hitting it, or a
+  // page failing midway, leaves a note rather than a silently short list.
+  const collected = await collectPages(async (token) => {
+    const path = token
+      ? route`/rest/api/3/search/jql?jql=${jql}&fields=summary,status&maxResults=50&nextPageToken=${token}`
+      : route`/rest/api/3/search/jql?jql=${jql}&fields=summary,status&maxResults=50`;
+    const res = await api.asApp().requestJira(path);
+    if (!res || !res.ok) throw new Error(`assigned work search returned ${res?.status || "no response"}`);
+    const body = await res.json();
+    return {
+      items: (body.issues || []).map((i) => ({ key: i.key, summary: i.fields?.summary, status: i.fields?.status?.name || null, webUrl: null })),
+      nextPageToken: body.nextPageToken || null,
+      isLast: body.isLast === true,
+    };
+  }, 10);
+  if (collected.complete) return collected.items;
+  if (collected.items.length > 0) {
+    notes.push(
+      collected.reason === "max-pages"
+        ? `showing the first ${collected.items.length} assigned work items; there are more`
+        : `assigned work list may be incomplete: showing ${collected.items.length} assigned work items read before the search stopped`
+    );
+    return collected.items;
   }
+  notes.push(`${String(collected.error?.message || collected.error || "assigned work search could not run").slice(0, 80)}, trying Teamwork Graph`);
   const r = await twgAll("assignedWork", Q.assignedWork, { userId: userAri(accountId) }, "atlassianUserAssignedJiraWorkItems", maxPages);
   if (!r.ok) notes.push(`assigned work could not be read: ${r.error}`);
   else if (!r.complete) notes.push(`showing the first ${r.nodes.length} assigned work items; there are more`);
@@ -143,6 +157,7 @@ async function personPages(accountId, notes) {
   }
 
   const body = await res.json();
+  if ((body.results || []).length >= 5) notes.push("showing the first 5 Confluence pages; there may be more");
   return (body.results || []).map((p) => ({
     title: p.title,
     url: p._links?.webui ? p._links.webui : null,
@@ -162,11 +177,19 @@ async function buildPack(person, leaveStart, cloudId) {
     assignedTo(person.accountId, notes),
   ]);
 
-  const open = workItems.filter((w) => w.status && !isDoneStatus(w.status));
+  const summary = summarizeWorkItems(workItems);
+  const open = summary.open;
+  if (summary.unknownCount > 0) {
+    notes.push(
+      `${summary.unknownCount} assigned work item${summary.unknownCount === 1 ? "" : "s"} had no status, so ${summary.unknownCount === 1 ? "it is" : "they are"} counted as unknown, not open or done`
+    );
+  }
 
   // Priority and due date decide urgency. Blocked items are always urgent.
+  // Detail is read for the first 20 open items; any beyond that are named
+  // in a note instead of vanishing from the pack.
   const detailed = [];
-  for (const item of open.slice(0, 20)) {
+  for (const item of cappedList("open work items in detail", open, 20, notes)) {
     const d = await issueDetails(item.key, notes);
     detailed.push(d || item);
   }
@@ -181,6 +204,9 @@ async function buildPack(person, leaveStart, cloudId) {
   }
 
   // Contacts and decisions come from the urgent items: recent commenters and linked goals.
+  if (urgent.length > 5) {
+    notes.push(`contacts and decisions were checked on the first 5 of ${urgent.length} urgent items`);
+  }
   const contacts = new Map();
   const decisions = [];
   for (const item of urgent.slice(0, 5)) {
@@ -238,12 +264,15 @@ async function buildPack(person, leaveStart, cloudId) {
     leaveStart: leaveDate.toISOString().slice(0, 10),
     builtAt: new Date().toISOString(),
     generatedNote: "This pack is a summary built from the person's Jira work, Confluence pages and Teamwork Graph context. It is not the person's own words. A human should check it before relying on it.",
-    urgent: urgent.slice(0, 10),
-    canWait: canWait.slice(0, 10),
-    doneCount: workItems.length - open.length,
+    urgent: cappedList("urgent items", urgent, 10, notes),
+    canWait: cappedList("can-wait items", canWait, 10, notes),
+    openCount: summary.openCount,
+    doneCount: summary.doneCount,
+    unknownStatusCount: summary.unknownCount,
+    unknownStatus: cappedList("work items with no status", summary.unknown, 10, notes),
     teams: teams.map((t) => t.name),
-    contacts: [...contacts.values()].slice(0, 10),
-    decisions: decisions.slice(0, 10),
+    contacts: cappedList("contacts", [...contacts.values()], 10, notes),
+    decisions: cappedList("decisions", decisions, 10, notes),
     docs,
     notes: [...new Set(notes)],
   };
@@ -288,10 +317,23 @@ export async function getPersonWork(payload) {
   }
 
   const [teams, workItems] = await Promise.all([teamsOf(person.accountId, notes), assignedTo(person.accountId, notes)]);
-  const open = workItems.filter((w) => w.status && !isDoneStatus(w.status));
+  const summary = summarizeWorkItems(workItems);
+  if (summary.unknownCount > 0) {
+    notes.push(
+      `${summary.unknownCount} assigned work item${summary.unknownCount === 1 ? "" : "s"} had no status, so ${summary.unknownCount === 1 ? "it is" : "they are"} counted as unknown, not open or done`
+    );
+  }
 
   log("person-work", { ms: Date.now() - t0, teams: teams.length, items: workItems.length, notes: notes.length });
-  return { person: person.name, teams: teams.map((t) => t.name), assignedOpen: open, assignedDoneCount: workItems.length - open.length, notes };
+  return {
+    person: person.name,
+    teams: teams.map((t) => t.name),
+    assignedOpen: summary.open,
+    assignedDoneCount: summary.doneCount,
+    assignedUnknownCount: summary.unknownCount,
+    assignedUnknown: summary.unknown,
+    notes,
+  };
 }
 
 // Action 3: who is involved in one work item?
