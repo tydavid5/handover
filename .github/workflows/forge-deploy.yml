@@ -22,5 +22,5 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm install -g @forge/cli@15.0.0
-       - run: forge settings set usage-analytics false
+      - run: forge settings set usage-analytics false
       - run: forge deploy -e production --non-interactive
