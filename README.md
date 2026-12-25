@@ -34,14 +34,14 @@ Demo video: https://youtu.be/tkyVZBaVDj0
 
 ## Status
 
-- [ ] Forge app scaffolded and validated (forge lint)
-- [ ] Handover pack builder working (Jira + Confluence + Teamwork Graph)
-- [ ] Rovo agent answering from the pack
-- [ ] MCP server exposing handover tools
-- [ ] Public repo on GitHub
-- [ ] Installed on a developer site, installation link ready
-- [ ] Demo video recorded (under 5 min, public on @arc5ive)
-- [ ] Submitted on Devpost
+- [x] Forge app scaffolded and validated (forge lint)
+- [x] Handover pack builder working (Jira + Confluence + Teamwork Graph)
+- [x] Rovo agent answering from the pack
+- [x] MCP server exposing handover tools
+- [x] Public repo on GitHub
+- [x] Installed on a developer site, installation link ready
+- [x] Demo video recorded (under 5 min, public on @arc5ive)
+- [x] Submitted on Devpost
 
 ## Repo
 
